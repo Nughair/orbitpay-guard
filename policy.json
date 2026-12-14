@@ -1,0 +1,9 @@
+{
+  "allowlist": [
+    "GARMEOTHSSNZ7EH6SXBDJ6D6YZNYOARH5V3NSUHLABEY2E3Q27O7HO7K"
+  ],
+  "max_per_tx_xlm": "5",
+  "max_daily_xlm": "20",
+  "require_memo": true,
+  "memo_prefix": "orbitpay:"
+}
