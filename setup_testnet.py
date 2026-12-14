@@ -2,8 +2,10 @@
 """Create two throwaway Stellar *testnet* accounts (agent + merchant),
 fund them via Friendbot, and write local config. Secrets go only into
 .env (mode 600, gitignored) and are never printed."""
+import argparse
 import json
 import os
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -19,7 +21,19 @@ def fund(public_key: str) -> None:
         resp.read()
 
 
+def ensure_fresh(env_path: Path, force: bool) -> None:
+    """Never silently overwrite an existing secret/policy setup."""
+    if env_path.exists() and not force:
+        sys.exit(f"{env_path} already exists; refusing to overwrite "
+                 "the existing secret and policy (use --force to redo setup)")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--force", action="store_true",
+                        help="overwrite existing .env/policy/accounts")
+    args = parser.parse_args()
+    ensure_fresh(HERE / ".env", args.force)
     agent = Keypair.random()
     merchant = Keypair.random()
     fund(agent.public_key)
