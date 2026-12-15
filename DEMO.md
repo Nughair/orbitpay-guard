@@ -32,7 +32,7 @@ $ python orbitpay.py receipt 837f6a6c4adfd8b7f8912d64da3754895862f644726f10e40a1
 [exit 0]
 
 $ python orbitpay.py verify-log
-OK 2 entries, chain intact
+OK 3 entries, chain intact
 [exit 0]
 ```
 
@@ -45,9 +45,11 @@ What each step proves:
    without signing or submitting.
 4. **`receipt`** verifies the real submitted payment back from Horizon:
    successful, ledger 6249359, memo `orbitpay:demo`.
-5. **`verify-log`** proves the SHA-256 hash chain over every decision
-   (denied + dry-run here; the shipped `audit.jsonl` also contains the
-   submitted payment) has not been edited or truncated.
+5. **`verify-log`** proves the SHA-256 hash chain over every decision in
+   the shipped `audit.jsonl` (3 entries from the 14 Dec run: the denied
+   50 XLM attempt, the dry-run, and the submitted 1.5 XLM payment) has
+   not been edited or truncated. Spent-today in `check` is by local calendar date: it
+   counts the 1.5 XLM on 14 Dec itself and resets the next day.
 
 Offline agent-integration demo (no network, no secret):
 

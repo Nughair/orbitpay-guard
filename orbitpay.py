@@ -18,6 +18,7 @@ printed, logged, or written into the audit trail.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -36,6 +37,32 @@ GENESIS_HASH = "0" * 64
 # Stellar account ids are 56-char base32 StrKeys starting with G.
 DESTINATION_RE = re.compile(r"^G[A-Z2-7]{55}$")
 STROOP_DECIMALS = 7  # smallest XLM unit is 0.0000001
+
+
+def _crc16_xmodem(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def is_valid_account_id(address: str) -> bool:
+    """Full Stellar StrKey check: format, version byte and CRC16 checksum.
+
+    A regex alone accepts typo'd addresses (e.g. G + 55 A's); the checksum
+    is what makes an address actually payable, so policy requires it.
+    """
+    if not DESTINATION_RE.match(address):
+        return False
+    try:
+        raw = base64.b32decode(address)
+    except Exception:
+        return False
+    if len(raw) != 35 or raw[0] != 0x30:  # 0x30 = ed25519 public key version
+        return False
+    return _crc16_xmodem(raw[:-2]) == int.from_bytes(raw[-2:], "little")
 
 
 # ---------------------------------------------------------------- policy
@@ -69,7 +96,7 @@ class Policy:
                           ("max_daily_xlm", policy.max_daily_xlm)):
             if not cap.is_finite() or cap <= 0:
                 raise ValueError(f"policy {name} must be a positive number, got {cap}")
-        bad = [a for a in policy.allowlist if not DESTINATION_RE.match(a)]
+        bad = [a for a in policy.allowlist if not is_valid_account_id(a)]
         if bad:
             raise ValueError(f"policy allowlist has invalid Stellar account id(s): {bad}")
         return policy
@@ -86,7 +113,7 @@ class Intent:
 def check_policy(policy: Policy, intent: Intent, spent_today_xlm: Decimal) -> list[str]:
     """Return a list of denial reasons; empty means the intent may proceed."""
     reasons: list[str] = []
-    if not DESTINATION_RE.match(intent.destination):
+    if not is_valid_account_id(intent.destination):
         reasons.append("destination_invalid_format")
     elif intent.destination not in policy.allowlist:
         reasons.append("destination_not_allowlisted")
@@ -96,7 +123,10 @@ def check_policy(policy: Policy, intent: Intent, spent_today_xlm: Decimal) -> li
         return reasons
     if intent.amount_xlm <= 0:
         reasons.append("amount_not_positive")
-    if -intent.amount_xlm.as_tuple().exponent > STROOP_DECIMALS:
+    # By value, not by spelling: 1.50000000 is exactly 1.5 XLM and valid;
+    # 0.00000001 is below one stroop and can never settle on Stellar.
+    if intent.amount_xlm.scaleb(STROOP_DECIMALS) != intent.amount_xlm.scaleb(
+            STROOP_DECIMALS).to_integral_value():
         reasons.append("amount_below_one_stroop (max 7 decimal places)")
     if intent.amount_xlm > policy.max_per_tx_xlm:
         reasons.append(
@@ -247,7 +277,7 @@ def load_secret(env_path: Path) -> str:
             if line.startswith("ORBITPAY_SECRET="):
                 secret = line.split("=", 1)[1].strip()
     if not secret:
-        sys.exit("ORBITPAY_SECRET not set (env or .env); refusing to guess")
+        raise RuntimeError("ORBITPAY_SECRET not set (env or .env); refusing to guess")
     return secret
 
 
@@ -285,7 +315,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.cmd == "receipt":
-        print(json.dumps(verify_receipt(args.tx_hash), indent=2))
+        try:
+            print(json.dumps(verify_receipt(args.tx_hash), indent=2))
+        except Exception as exc:
+            print(f"RECEIPT CHECK FAILED ({type(exc).__name__}: {exc})")
+            return 3
         return 0
 
     # pay / check
@@ -364,7 +398,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"SUBMIT FAILED ({type(exc).__name__}: {exc}); "
               "failure recorded in audit log")
         return 3
-    verified = verify_receipt(receipt["hash"])
+    try:
+        verified = verify_receipt(receipt["hash"])
+    except Exception as exc:
+        # The payment already settled; losing its audit record would
+        # undercount the daily cap. Log it as submitted, flag the
+        # unverified receipt, and surface the operational failure.
+        log.append({**base_record, "decision": "submitted",
+                    "tx_hash": receipt["hash"], "ledger": receipt["ledger"],
+                    "verification_error": f"{type(exc).__name__}: {exc}"})
+        print(f"SUBMITTED tx {receipt['hash']} but Horizon verification "
+              f"failed ({exc}); recorded in audit log, check before retrying")
+        return 3
     log.append({**base_record, "decision": "submitted",
                 "tx_hash": receipt["hash"], "ledger": receipt["ledger"]})
     print(json.dumps({"submitted": receipt, "verified_on_horizon": verified},

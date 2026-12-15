@@ -5,8 +5,10 @@ from pathlib import Path
 
 from orbitpay import AuditLog, Intent, Policy, check_policy
 
-DEST = "G" + "A" * 55
-OTHER = "G" + "B" * 55
+# Real testnet accounts from accounts.json: policy now requires a valid
+# StrKey checksum, so made-up G+55-char strings are (correctly) invalid.
+DEST = "GARMEOTHSSNZ7EH6SXBDJ6D6YZNYOARH5V3NSUHLABEY2E3Q27O7HO7K"
+OTHER = "GDE4IGKYJHXSHWAHXTK4FPWMK7DAVHGKKND6HOEJBWQ4LMLY4R3K7KCF"
 
 
 def policy() -> Policy:
@@ -180,3 +182,55 @@ def test_setup_refuses_to_overwrite_secret(tmp_path: Path):
         ensure_fresh(env, force=False)
     ensure_fresh(env, force=True)  # explicit redo is allowed
     ensure_fresh(tmp_path / "missing.env", force=False)
+
+
+# ------------------------------------------------- checksum / failure paths
+def test_account_id_checksum_enforced():
+    from orbitpay import is_valid_account_id
+    assert is_valid_account_id(DEST) and is_valid_account_id(OTHER)
+    assert not is_valid_account_id("G" + "A" * 55)      # regex-ok, bad checksum
+    typo = DEST[:-1] + ("A" if DEST[-1] != "A" else "B")
+    assert not is_valid_account_id(typo)                # one-char typo
+    reasons = check_policy(policy(), Intent(typo, Decimal("1"),
+                                            memo="orbitpay:x"), Decimal("0"))
+    assert "destination_invalid_format" in reasons
+
+
+def test_trailing_zero_amounts_are_valid_stroops():
+    for amt in ("1.50000000", "0.00000010", "5.0000000"):
+        intent = Intent(DEST, Decimal(amt), memo="orbitpay:x")
+        assert check_policy(policy(), intent, Decimal("0")) == [], amt
+
+
+def test_verify_failure_after_submit_is_still_logged(tmp_path: Path, monkeypatch):
+    import datetime
+    import orbitpay
+    base = _cli_files(tmp_path)
+    monkeypatch.setattr(orbitpay, "preflight",
+                        lambda d: {"exists": True, "balances": {}})
+    monkeypatch.setattr(orbitpay, "load_secret", lambda p: "unused")
+    monkeypatch.setattr(orbitpay, "submit_payment", lambda s, i: {
+        "hash": "ab" * 32, "ledger": 1, "successful": True})
+    def boom(tx_hash):
+        raise OSError("horizon down")
+    monkeypatch.setattr(orbitpay, "verify_receipt", boom)
+    rc = orbitpay.main(base + ["pay", DEST, "1.5", "--memo", "orbitpay:x"])
+    assert rc == 3
+    rec = json.loads((tmp_path / "audit.jsonl").read_text())
+    assert rec["decision"] == "submitted" and "verification_error" in rec
+    log = AuditLog(tmp_path / "audit.jsonl")
+    assert log.spent_today(datetime.date.today().isoformat()) == Decimal("1.5")
+
+
+def test_missing_secret_is_logged_not_a_traceback(tmp_path: Path, monkeypatch):
+    import orbitpay
+    base = _cli_files(tmp_path)
+    monkeypatch.delenv("ORBITPAY_SECRET", raising=False)
+    monkeypatch.setattr(orbitpay, "preflight",
+                        lambda d: {"exists": True, "balances": {}})
+    rc = orbitpay.main(base + ["--env", str(tmp_path / "nope.env"),
+                               "pay", DEST, "1", "--memo", "orbitpay:x"])
+    assert rc == 3
+    rec = json.loads((tmp_path / "audit.jsonl").read_text())
+    assert rec["decision"] == "submit_failed"
+    assert "ORBITPAY_SECRET" in rec["reasons"][0]

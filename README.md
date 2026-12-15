@@ -13,7 +13,7 @@ no mainnet funds are touched.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
-.venv/bin/python -m pytest -q        # 16 offline tests
+.venv/bin/python -m pytest -q        # 20 offline tests
 .venv/bin/python orbitpay.py verify-log
 .venv/bin/python orbitpay.py receipt 837f6a6c4adfd8b7f8912d64da3754895862f644726f10e40a1433211ee51804
 python3 examples/agent_guard_demo.py # offline: allowed vs blocked intents
@@ -21,6 +21,22 @@ python3 examples/agent_guard_demo.py # offline: allowed vs blocked intents
 
 Full captured run (denied over-cap attempt, dry-run, live receipt):
 [DEMO.md](DEMO.md).
+
+## How to run
+
+One command, no install, no secret, no network — the offline demo of an
+agent's intents being allowed/blocked by policy (Python 3.10+ stdlib only):
+
+```bash
+python3 examples/agent_guard_demo.py
+```
+
+For the full tool: `python3 -m venv .venv && .venv/bin/pip install -r
+requirements.txt pytest`, then `.venv/bin/python -m pytest -q` (20 tests).
+Environment variables: `ORBITPAY_SECRET` — the agent account's testnet
+secret, needed **only** for a real `pay` submit; `setup_testnet.py`
+writes it to a local gitignored `.env` (mode 600) instead. Judges need
+neither: tests, `check`, `verify-log` and `receipt` run secret-free.
 
 ## The problem
 
@@ -43,7 +59,7 @@ intent ─▶ policy check ─▶ Horizon preflight ─▶ build+sign ─▶ sub
 
 1. **Policy check** (`policy.json`): destination allowlist, per-transaction
    cap, daily cap (counted from the audit log), mandatory memo prefix,
-   Stellar's 28-byte memo limit, valid account-id format, finite amount,
+   Stellar's 28-byte memo limit, valid account-id checksum (StrKey CRC16), finite amount,
    max 7 decimal places (one stroop). Any violation = denied, with reasons.
 2. **Fail-closed audit gate**: before any payment decision, the audit
    chain is verified. A broken chain means spent-today cannot be trusted,
@@ -85,7 +101,7 @@ MERCHANT=$(python3 -c "import json;print(json.load(open('accounts.json'))['merch
 .venv/bin/python orbitpay.py pay "$MERCHANT" 1.5 --memo "orbitpay:demo" --purpose "pay-per-call demo"
 
 .venv/bin/python orbitpay.py verify-log  # audit hash chain intact?
-.venv/bin/python -m pytest -q            # 16 offline tests
+.venv/bin/python -m pytest -q            # 20 offline tests
 ```
 
 ## Proof it runs (Stellar testnet, 14 Dec 2026)
@@ -111,7 +127,7 @@ including the ones that were blocked — leaves tamper-evident evidence.
 | File | What |
 |---|---|
 | `orbitpay.py` | Policy engine, audit log, Horizon I/O, CLI (`pay`/`check`/`verify-log`/`receipt`) |
-| `test_orbitpay.py` | 16 offline tests: policy, caps, tamper/deletion detection, CLI exit codes |
+| `test_orbitpay.py` | 20 offline tests: policy, caps, tamper/deletion detection, CLI exit codes |
 | `setup_testnet.py` | Creates + funds throwaway testnet accounts (secret → `.env` only) |
 | `examples/agent_guard_demo.py` | Offline agent-integration demo |
 | `DEMO.md` | Captured live testnet run |
